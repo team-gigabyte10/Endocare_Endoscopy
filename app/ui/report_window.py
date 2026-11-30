@@ -482,6 +482,15 @@ class ImageSlotWidget(QFrame):
         else:
             self.img_label.clear()
 
+    def set_annotated_pixmap(self, file_path: str, pixmap: QPixmap, caption: str = ""):
+        """Sets directly composited annotated pixmap and persists path."""
+        self.image_path = file_path
+        if caption and caption != "(Image Title)":
+            self.caption = caption
+            self.title_input.setText(caption)
+        self._pixmap = pixmap.copy()
+        self._refresh_pixmap()
+
     def _on_clicked(self, event):
         # Find active patient auto_id from parent ProcedureReportWindow
         parent_report = self.window()
@@ -491,17 +500,36 @@ class ImageSlotWidget(QFrame):
         elif hasattr(parent_report, "input_id") and parent_report.input_id:
             patient_auto_id = parent_report.input_id.text().strip().lstrip("0") or "0"
 
-        dlg = StudyImagePickerDialog(
+        from app.ui.dialogs.drawing_board_dialog import DrawingBoardDialog
+        dlg = DrawingBoardDialog(
             patient_auto_id=patient_auto_id,
             slot_index=self.index,
-            current_path=self.image_path,
+            initial_image_path=self.image_path,
             parent=self
         )
         if dlg.exec() == QDialog.Accepted:
-            if dlg.action == "select" and dlg.selected_path:
-                self.set_image(dlg.selected_path, caption=self.title_input.text(), crop_cfg=self._crop_cfg)
-            elif dlg.action == "clear":
-                self.set_image(None, caption="(Image Title)", crop_cfg=self._crop_cfg)
+            if dlg.action == "add" and dlg.result_pixmap and not dlg.result_pixmap.isNull():
+                from app.core.paths import get_captures_dir
+                captures_dir = get_captures_dir()
+                timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+                filename = f"annotated_{patient_auto_id}_{timestamp}.png"
+                annotated_path = os.path.join(captures_dir, filename)
+                dlg.result_pixmap.save(annotated_path, "PNG")
+
+                try:
+                    db = DatabaseService.get_instance()
+                    db.save_study_image(
+                        patient_auto_id=patient_auto_id,
+                        file_path=annotated_path,
+                        frame_number=self.index + 1,
+                        caption=self.title_input.text() or "Annotated Finding"
+                    )
+                except Exception:
+                    pass
+
+                self.set_annotated_pixmap(annotated_path, dlg.result_pixmap, caption=self.title_input.text())
+            elif dlg.action == "blank":
+                self.set_image(None, caption="", crop_cfg=self._crop_cfg)
 
         self.image_selected.emit(self)
 
