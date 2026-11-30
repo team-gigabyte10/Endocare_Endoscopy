@@ -631,7 +631,7 @@ class ThumbnailCard(QFrame):
         super().__init__(parent)
         self.image_path = image_path
         self.is_active = is_active
-        self.setFixedSize(86, 66)
+        self.setFixedSize(84, 64)
         self.setCursor(Qt.PointingHandCursor)
         self._init_ui()
 
@@ -640,7 +640,7 @@ class ThumbnailCard(QFrame):
         self._update_style()
 
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(2, 2, 2, 2)
+        lay.setContentsMargins(1, 1, 1, 1)
         lay.setSpacing(0)
 
         self.lbl_img = QLabel()
@@ -918,10 +918,10 @@ class DrawingBoardDialog(QDialog):
         ws_layout.addWidget(canvas_container, 1)
 
         # -------------------------------------------------------------
-        # 3. RIGHT THUMBNAIL RAIL
+        # 3. RIGHT THUMBNAIL RAIL (Compact Tightly-Spaced Captures)
         # -------------------------------------------------------------
         right_panel = QFrame()
-        right_panel.setFixedWidth(200)
+        right_panel.setFixedWidth(192)
         right_panel.setStyleSheet("""
             QFrame {
                 background-color: #475569;
@@ -929,8 +929,8 @@ class DrawingBoardDialog(QDialog):
             }
         """)
         rp_lay = QVBoxLayout(right_panel)
-        rp_lay.setContentsMargins(4, 4, 4, 4)
-        rp_lay.setSpacing(4)
+        rp_lay.setContentsMargins(3, 3, 3, 3)
+        rp_lay.setSpacing(2)
 
         rp_title = QLabel("Captured Images")
         rp_title.setAlignment(Qt.AlignCenter)
@@ -939,13 +939,27 @@ class DrawingBoardDialog(QDialog):
 
         thumb_scroll = QScrollArea()
         thumb_scroll.setWidgetResizable(True)
-        thumb_scroll.setStyleSheet("QScrollArea { background-color: #334155; border: none; }")
+        thumb_scroll.setStyleSheet("""
+            QScrollArea { background-color: #334155; border: none; }
+            QScrollBar:vertical {
+                background: #1E293B;
+                width: 8px;
+                margin: 0;
+            }
+            QScrollBar::handle:vertical {
+                background: #64748B;
+                min-height: 20px;
+                border-radius: 4px;
+            }
+        """)
 
         self.thumb_container = QWidget()
         self.thumb_container.setStyleSheet("background-color: #334155;")
         self.thumb_grid = QGridLayout(self.thumb_container)
+        self.thumb_grid.setAlignment(Qt.AlignTop | Qt.AlignHCenter)
         self.thumb_grid.setContentsMargins(2, 2, 2, 2)
-        self.thumb_grid.setSpacing(4)
+        self.thumb_grid.setHorizontalSpacing(4)
+        self.thumb_grid.setVerticalSpacing(4)
 
         thumb_scroll.setWidget(self.thumb_container)
         rp_lay.addWidget(thumb_scroll, 1)
@@ -1172,7 +1186,11 @@ class DrawingBoardDialog(QDialog):
             card.clicked.connect(self._switch_canvas_image)
             self._thumb_cards.append(card)
             row, col = idx // col_count, idx % col_count
-            self.thumb_grid.addWidget(card, row, col)
+            self.thumb_grid.addWidget(card, row, col, Qt.AlignTop)
+
+        # Keep all empty space strictly below the cards
+        max_row = (len(self._thumb_cards) + 1) // col_count
+        self.thumb_grid.setRowStretch(max_row + 1, 1)
 
     def _load_initial_image(self):
         if self.current_image_path and os.path.exists(self.current_image_path):
