@@ -2,8 +2,9 @@
 Drawing Board with Captured Images (Endoscopy Annotation Workstation)
 =====================================================================
 Faithfully reproduces the Endocare / Hisoft 2.42 clinical drawing board.
-Allows clinicians to annotate endoscopy captures with arrows, lesion circles,
-freehand markers, and clinical text notes, choosing from all patient captures.
+Features crisp vector tool icons, classic 2-column MS Paint toolbox layout,
+line thickness & fill style selectors, responsive 1:1 medical canvas,
+and compact height (<560px) to prevent laptop screen overflow.
 """
 
 import os
@@ -17,23 +18,242 @@ import numpy as np
 from PySide6.QtCore import Qt, QPoint, QRect, QSize, Signal
 from PySide6.QtGui import (
     QColor, QImage, QPixmap, QPainter, QPen, QBrush, QFont,
-    QKeySequence, QShortcut, QAction, QCursor
+    QKeySequence, QPolygon
 )
 from PySide6.QtWidgets import (
     QDialog, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
-    QLabel, QPushButton, QToolButton, QFrame, QScrollArea,
-    QMenuBar, QMenu, QStatusBar, QMessageBox, QInputDialog,
-    QFileDialog, QSizePolicy, QApplication
+    QLabel, QPushButton, QFrame, QScrollArea, QMenuBar,
+    QMessageBox, QInputDialog, QSizePolicy, QApplication
 )
 
 from app.services.database import DatabaseService
 
 
+class PaintToolButton(QPushButton):
+    """Classic Windows MS Paint / Hisoft styled tool button with crisp vector QPainter icon."""
+    def __init__(self, tool_id: str, tooltip: str, parent=None):
+        super().__init__(parent)
+        self.tool_id = tool_id
+        self.setToolTip(tooltip)
+        self.setFixedSize(25, 23)
+        self.setCheckable(True)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setStyleSheet("""
+            QPushButton {
+                background-color: #E2E8F0;
+                border-top: 1.5px solid #FFFFFF;
+                border-left: 1.5px solid #FFFFFF;
+                border-right: 1.5px solid #71717A;
+                border-bottom: 1.5px solid #71717A;
+                border-radius: 1px;
+            }
+            QPushButton:hover {
+                background-color: #CBD5E1;
+            }
+            QPushButton:checked {
+                background-color: #CBD5E1;
+                border-top: 1.5px solid #3F3F46;
+                border-left: 1.5px solid #3F3F46;
+                border-right: 1px solid #FFFFFF;
+                border-bottom: 1px solid #FFFFFF;
+            }
+        """)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        w, h = self.width(), self.height()
+
+        # Visual offset when checked/pressed
+        dx = 1 if self.isChecked() else 0
+        dy = 1 if self.isChecked() else 0
+
+        p.translate(dx, dy)
+        pen_dark = QPen(QColor("#0F172A"), 1.4, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+        p.setPen(pen_dark)
+
+        tid = self.tool_id
+        if tid == "select_free":
+            p.setPen(QPen(QColor("#1E293B"), 1, Qt.DashLine))
+            p.drawEllipse(4, 3, w - 8, h - 7)
+        elif tid == "select_rect":
+            p.setPen(QPen(QColor("#1E293B"), 1, Qt.DashLine))
+            p.drawRect(4, 3, w - 9, h - 7)
+        elif tid == "eraser":
+            p.setBrush(QBrush(QColor("#F472B6")))
+            p.drawPolygon([QPoint(5, 17), QPoint(11, 17), QPoint(18, 9), QPoint(12, 9)])
+            p.setBrush(QBrush(QColor("#F1F5F9")))
+            p.drawPolygon([QPoint(12, 9), QPoint(18, 9), QPoint(15, 4), QPoint(9, 4)])
+        elif tid == "fill":
+            p.drawLine(5, 10, 13, 17)
+            p.drawLine(13, 17, 18, 12)
+            p.drawLine(18, 12, 10, 5)
+            p.drawLine(10, 5, 5, 10)
+            p.setBrush(QBrush(QColor("#DC2626")))
+            p.drawEllipse(4, 15, 3, 3)
+        elif tid == "dropper":
+            p.drawLine(5, 17, 8, 14)
+            p.drawLine(8, 14, 17, 5)
+            p.drawEllipse(15, 3, 4, 4)
+        elif tid == "magnifier":
+            p.drawEllipse(4, 3, 10, 10)
+            p.drawLine(12, 12, 19, 18)
+        elif tid == "pencil":
+            p.drawLine(4, 17, 17, 4)
+            p.drawLine(6, 18, 18, 6)
+            p.drawLine(4, 17, 6, 18)
+        elif tid == "brush":
+            p.drawLine(6, 16, 17, 5)
+            p.setBrush(QBrush(QColor("#0F172A")))
+            p.drawEllipse(4, 14, 4, 4)
+        elif tid == "airbrush":
+            p.drawRect(8, 8, 8, 10)
+            p.drawRect(10, 4, 4, 4)
+            p.drawPoint(4, 4); p.drawPoint(6, 6); p.drawPoint(3, 7)
+        elif tid == "text":
+            font = QFont("Arial", 11, QFont.Bold)
+            p.setFont(font)
+            p.drawText(QRect(0, 0, w, h), Qt.AlignCenter, "A")
+        elif tid == "line":
+            p.drawLine(4, 17, 19, 4)
+        elif tid == "arrow":
+            p.drawLine(4, 17, 17, 5)
+            p.setBrush(QBrush(QColor("#0F172A")))
+            p.drawPolygon([QPoint(17, 5), QPoint(10, 6), QPoint(16, 12)])
+        elif tid == "rect":
+            p.drawRect(4, 4, 16, 13)
+        elif tid == "polygon":
+            p.drawPolygon([QPoint(9, 3), QPoint(17, 6), QPoint(19, 16), QPoint(5, 16), QPoint(4, 9)])
+        elif tid == "ellipse":
+            p.drawEllipse(3, 4, 17, 13)
+        elif tid == "round_rect":
+            p.drawRoundedRect(4, 4, 16, 13, 3, 3)
+
+
+class LineWidthSelector(QFrame):
+    """Classic line thickness selector with 4 distinct stroke widths."""
+    width_changed = Signal(int)
+
+    def __init__(self, current_width: int = 3, parent=None):
+        super().__init__(parent)
+        self.current_width = current_width
+        self.setFixedSize(50, 56)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setStyleSheet("""
+            QFrame {
+                background-color: #CBD5E1;
+                border-top: 1.5px solid #71717A;
+                border-left: 1.5px solid #71717A;
+                border-right: 1.5px solid #FFFFFF;
+                border-bottom: 1.5px solid #FFFFFF;
+            }
+        """)
+
+    def set_width(self, w: int):
+        self.current_width = w
+        self.update()
+        self.width_changed.emit(w)
+
+    def mousePressEvent(self, event):
+        y = event.pos().y()
+        # 4 slots: 0-14px -> 1, 14-28px -> 2, 28-42px -> 3, 42-56px -> 5
+        if y < 14:
+            self.set_width(1)
+        elif y < 28:
+            self.set_width(2)
+        elif y < 42:
+            self.set_width(3)
+        else:
+            self.set_width(5)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, False)
+
+        widths = [(1, 7), (2, 21), (3, 35), (5, 49)]
+        w_box = self.width()
+
+        for w_val, y_pos in widths:
+            if self.current_width == w_val:
+                # Active selection highlight box
+                p.setPen(QColor("#0284C7"))
+                p.setBrush(QColor("#BAE6FD"))
+                p.drawRect(2, y_pos - 6, w_box - 5, 12)
+
+            p.setPen(QPen(QColor("#0F172A"), w_val))
+            p.drawLine(8, y_pos, w_box - 9, y_pos)
+
+
+class FillStyleSelector(QFrame):
+    """Classic 3-tier shape fill style selector (Outline, Semi/Dual, Solid)."""
+    style_changed = Signal(str)
+
+    def __init__(self, current_style: str = "outline", parent=None):
+        super().__init__(parent)
+        self.current_style = current_style  # "outline", "semi", "solid"
+        self.setFixedSize(50, 50)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setStyleSheet("""
+            QFrame {
+                background-color: #CBD5E1;
+                border-top: 1.5px solid #71717A;
+                border-left: 1.5px solid #71717A;
+                border-right: 1.5px solid #FFFFFF;
+                border-bottom: 1.5px solid #FFFFFF;
+            }
+        """)
+
+    def set_style(self, s: str):
+        self.current_style = s
+        self.update()
+        self.style_changed.emit(s)
+
+    def mousePressEvent(self, event):
+        y = event.pos().y()
+        if y < 17:
+            self.set_style("outline")
+        elif y < 34:
+            self.set_style("semi")
+        else:
+            self.set_style("solid")
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, False)
+
+        styles = [("outline", 2), ("semi", 18), ("solid", 34)]
+        w_box = self.width()
+
+        for s_val, y_pos in styles:
+            if self.current_style == s_val:
+                p.setPen(QColor("#0284C7"))
+                p.setBrush(QColor("#BAE6FD"))
+                p.drawRect(2, y_pos, w_box - 5, 14)
+
+            # Draw preview box
+            box_rect = QRect(8, y_pos + 2, w_box - 17, 10)
+            if s_val == "outline":
+                p.setPen(QPen(QColor("#0F172A"), 1))
+                p.setBrush(Qt.NoBrush)
+                p.drawRect(box_rect)
+            elif s_val == "semi":
+                p.setPen(QPen(QColor("#0F172A"), 1))
+                p.setBrush(QBrush(QColor("#0284C7")))
+                p.drawRect(box_rect)
+            elif s_val == "solid":
+                p.setPen(Qt.NoPen)
+                p.setBrush(QBrush(QColor("#0284C7")))
+                p.drawRect(box_rect)
+
+
 class AnnotationCanvas(QWidget):
     """
-    Interactive drawing canvas for clinical endoscopy annotations.
-    Maintains base high-resolution image and active vector/bitmap drawing layer
-    with multi-level Undo/Redo.
+    Responsive 1:1 square canvas.
+    Maintains an internal 600x600 high-resolution diagnostic buffer,
+    scaling dynamically to fit laptop viewports while mapping mouse coordinates accurately.
     """
     cursor_moved = Signal(int, int)
     tool_message = Signal(str)
@@ -42,8 +262,11 @@ class AnnotationCanvas(QWidget):
         super().__init__(parent)
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.StrongFocus)
-        self.setStyleSheet("background-color: #E2E8F0;")
+        self.setStyleSheet("background-color: #000000;")
 
+        # Internal high-resolution buffer (600x600 square)
+        self._buf_w: int = 600
+        self._buf_h: int = 600
         self._base_pixmap: Optional[QPixmap] = None
         self._current_pixmap: Optional[QPixmap] = None
         self._undo_stack: List[QPixmap] = []
@@ -51,36 +274,49 @@ class AnnotationCanvas(QWidget):
         self._max_undo: int = 25
 
         # Drawing tool states
-        self.active_tool: str = "ellipse"  # "select", "pen", "brush", "eraser", "dropper", "arrow", "ellipse", "rect", "line", "text", "highlighter"
-        self.pen_color: QColor = QColor(220, 38, 38)  # Default clinical red
+        self.active_tool: str = "ellipse"
+        self.pen_color: QColor = QColor(220, 38, 38)  # Clinical Red default
         self.pen_width: int = 3
         self.fill_mode: str = "outline"  # "outline", "semi", "solid"
 
-        # Interactive stroke tracking
+        # Interactive stroke tracking in internal image coordinates
         self._drawing: bool = False
         self._start_pos: QPoint = QPoint()
         self._last_pos: QPoint = QPoint()
         self._current_pos: QPoint = QPoint()
 
-        # Canvas display scaling
-        self._scale: float = 1.0
+        # Target display size on screen (compact for laptops: ~420x420)
+        self.setFixedSize(420, 420)
+
+    def _to_img_coords(self, pos: QPoint) -> QPoint:
+        """Maps display widget coordinates to internal 600x600 buffer coordinates."""
+        dw = max(1, self.width())
+        dh = max(1, self.height())
+        ix = int(pos.x() * self._buf_w / dw)
+        iy = int(pos.y() * self._buf_h / dh)
+        return QPoint(max(0, min(self._buf_w - 1, ix)), max(0, min(self._buf_h - 1, iy)))
+
+    def _to_disp_coords(self, pt: QPoint) -> QPoint:
+        """Maps internal 600x600 buffer coordinates to display widget coordinates."""
+        dw = max(1, self.width())
+        dh = max(1, self.height())
+        dx = int(pt.x() * dw / self._buf_w)
+        dy = int(pt.y() * dh / self._buf_h)
+        return QPoint(dx, dy)
 
     def set_image(self, pixmap: Optional[QPixmap]):
-        """Sets the working endoscopy image, scaling to 600x600 if needed."""
+        """Sets base endoscopy image standardized to 600x600 square."""
         if pixmap and not pixmap.isNull():
-            # Standardize to 600x600 square medical format
-            if pixmap.width() != 600 or pixmap.height() != 600:
-                self._base_pixmap = pixmap.scaled(600, 600, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
-                # Center crop to exact 600x600
-                cx = max(0, (self._base_pixmap.width() - 600) // 2)
-                cy = max(0, (self._base_pixmap.height() - 600) // 2)
-                self._base_pixmap = self._base_pixmap.copy(cx, cy, 600, 600)
+            if pixmap.width() != self._buf_w or pixmap.height() != self._buf_h:
+                scaled = pixmap.scaled(self._buf_w, self._buf_h, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+                cx = max(0, (scaled.width() - self._buf_w) // 2)
+                cy = max(0, (scaled.height() - self._buf_h) // 2)
+                self._base_pixmap = scaled.copy(cx, cy, self._buf_w, self._buf_h)
             else:
                 self._base_pixmap = pixmap.copy()
             self._current_pixmap = self._base_pixmap.copy()
         else:
-            # Blank 600x600 white canvas
-            img = QImage(600, 600, QImage.Format_RGB32)
+            img = QImage(self._buf_w, self._buf_h, QImage.Format_RGB32)
             img.fill(QColor("#000000"))
             self._base_pixmap = QPixmap.fromImage(img)
             self._current_pixmap = self._base_pixmap.copy()
@@ -88,7 +324,6 @@ class AnnotationCanvas(QWidget):
         self._undo_stack.clear()
         self._redo_stack.clear()
         self._push_undo()
-        self.setFixedSize(600, 600)
         self.update()
 
     def _push_undo(self):
@@ -119,7 +354,7 @@ class AnnotationCanvas(QWidget):
 
     def clear_canvas(self):
         if self._current_pixmap:
-            img = QImage(600, 600, QImage.Format_RGB32)
+            img = QImage(self._buf_w, self._buf_h, QImage.Format_RGB32)
             img.fill(QColor("#000000"))
             self._current_pixmap = QPixmap.fromImage(img)
             self._push_undo()
@@ -173,43 +408,44 @@ class AnnotationCanvas(QWidget):
         self.update()
 
     def get_annotated_pixmap(self) -> QPixmap:
-        """Returns high-resolution composited pixmap."""
+        """Returns the full 600x600 high-resolution composited pixmap."""
         if self._current_pixmap and not self._current_pixmap.isNull():
             return self._current_pixmap.copy()
-        img = QImage(600, 600, QImage.Format_RGB32)
+        img = QImage(self._buf_w, self._buf_h, QImage.Format_RGB32)
         img.fill(QColor("#000000"))
         return QPixmap.fromImage(img)
 
     # -------------------------------------------------------------
-    # Mouse & Drawing Events
+    # Mouse Events
     # -------------------------------------------------------------
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
             self._drawing = True
-            self._start_pos = event.pos()
-            self._last_pos = event.pos()
-            self._current_pos = event.pos()
+            pos_img = self._to_img_coords(event.pos())
+            self._start_pos = pos_img
+            self._last_pos = pos_img
+            self._current_pos = pos_img
 
             if self.active_tool == "dropper":
-                self._sample_color(event.pos())
+                self._sample_color(pos_img)
                 self._drawing = False
                 return
 
             if self.active_tool == "text":
                 self._drawing = False
-                self._prompt_text_annotation(event.pos())
+                self._prompt_text_annotation(pos_img)
                 return
 
-            if self.active_tool in ("pen", "brush", "highlighter", "eraser"):
-                # Initial stroke dot
+            if self.active_tool in ("pencil", "brush", "airbrush", "eraser"):
                 self._draw_segment(self._last_pos, self._last_pos)
                 self.update()
 
     def mouseMoveEvent(self, event):
-        self.cursor_moved.emit(event.pos().x(), event.pos().y())
+        pos_img = self._to_img_coords(event.pos())
+        self.cursor_moved.emit(pos_img.x(), pos_img.y())
         if self._drawing:
-            self._current_pos = event.pos()
-            if self.active_tool in ("pen", "brush", "highlighter", "eraser"):
+            self._current_pos = pos_img
+            if self.active_tool in ("pencil", "brush", "airbrush", "eraser"):
                 self._draw_segment(self._last_pos, self._current_pos)
                 self._last_pos = self._current_pos
             self.update()
@@ -217,24 +453,24 @@ class AnnotationCanvas(QWidget):
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.LeftButton and self._drawing:
             self._drawing = False
-            self._current_pos = event.pos()
-            if self.active_tool in ("arrow", "ellipse", "rect", "line"):
+            self._current_pos = self._to_img_coords(event.pos())
+            if self.active_tool in ("arrow", "ellipse", "rect", "line", "round_rect", "polygon"):
                 self._commit_shape(self._start_pos, self._current_pos)
             self._push_undo()
             self.update()
 
-    def _sample_color(self, pos: QPoint):
+    def _sample_color(self, pt: QPoint):
         if not self._current_pixmap:
             return
         img = self._current_pixmap.toImage()
-        if 0 <= pos.x() < img.width() and 0 <= pos.y() < img.height():
-            col = QColor(img.pixel(pos.x(), pos.y()))
+        if 0 <= pt.x() < img.width() and 0 <= pt.y() < img.height():
+            col = QColor(img.pixel(pt.x(), pt.y()))
             self.pen_color = col
             self.tool_message.emit(f"Color sampled: {col.name().upper()}")
 
-    def _prompt_text_annotation(self, pos: QPoint):
+    def _prompt_text_annotation(self, pt: QPoint):
         text, ok = QInputDialog.getText(
-            self, "Add Clinical Text Annotation",
+            self, "Add Clinical Text",
             "Enter finding label (e.g., 'Polyp 5mm', 'Ulcer', 'Bleeding'):"
         )
         if ok and text.strip():
@@ -242,29 +478,26 @@ class AnnotationCanvas(QWidget):
             painter.setRenderHint(QPainter.Antialiasing, True)
             painter.setRenderHint(QPainter.TextAntialiasing, True)
 
-            font = QFont("Segoe UI", max(10, self.pen_width * 4), QFont.Bold)
+            font = QFont("Segoe UI", max(11, self.pen_width * 4), QFont.Bold)
             painter.setFont(font)
 
-            # Draw background pill for high diagnostic contrast
             fm = painter.fontMetrics()
             rect = fm.boundingRect(text.strip())
-            rect.adjust(-4, -2, 4, 2)
-            rect.moveTo(pos.x(), pos.y() - rect.height())
+            rect.adjust(-5, -2, 5, 2)
+            rect.moveTo(pt.x(), pt.y() - rect.height())
 
             painter.setPen(Qt.NoPen)
             painter.setBrush(QColor(0, 0, 0, 180))
             painter.drawRoundedRect(rect, 3, 3)
 
-            # Draw foreground text
             painter.setPen(QPen(self.pen_color))
-            painter.drawText(pos.x(), pos.y() - 3, text.strip())
+            painter.drawText(pt.x(), pt.y() - 3, text.strip())
             painter.end()
 
             self._push_undo()
             self.update()
 
     def _draw_segment(self, p1: QPoint, p2: QPoint):
-        """Draws continuous freehand marker stroke onto current pixmap."""
         if not self._current_pixmap:
             return
         painter = QPainter(self._current_pixmap)
@@ -280,13 +513,13 @@ class AnnotationCanvas(QWidget):
         elif self.active_tool == "brush":
             pen.setColor(self.pen_color)
             pen.setWidth(self.pen_width * 3)
-        elif self.active_tool == "highlighter":
+        elif self.active_tool == "airbrush":
             hl_color = QColor(self.pen_color)
             hl_color.setAlpha(90)
             pen.setColor(hl_color)
             pen.setWidth(self.pen_width * 4)
         else:
-            # Regular Pen
+            # Pencil / Pen
             pen.setColor(self.pen_color)
             pen.setWidth(self.pen_width)
 
@@ -295,7 +528,6 @@ class AnnotationCanvas(QWidget):
         painter.end()
 
     def _commit_shape(self, p1: QPoint, p2: QPoint):
-        """Commits shape (Arrow, Ellipse, Rect, Line) permanently to pixmap."""
         if not self._current_pixmap:
             return
         painter = QPainter(self._current_pixmap)
@@ -319,6 +551,9 @@ class AnnotationCanvas(QWidget):
         elif self.active_tool == "rect":
             rect = QRect(p1, p2).normalized()
             painter.drawRect(rect)
+        elif self.active_tool == "round_rect":
+            rect = QRect(p1, p2).normalized()
+            painter.drawRoundedRect(rect, 8, 8)
         elif self.active_tool == "line":
             painter.drawLine(p1, p2)
         elif self.active_tool == "arrow":
@@ -327,7 +562,6 @@ class AnnotationCanvas(QWidget):
         painter.end()
 
     def _draw_arrow(self, painter: QPainter, start: QPoint, end: QPoint):
-        """Draws crisp clinical arrow with angled pointer wings."""
         painter.drawLine(start, end)
         dx = end.x() - start.x()
         dy = end.y() - start.y()
@@ -336,7 +570,7 @@ class AnnotationCanvas(QWidget):
             return
 
         angle = math.atan2(dy, dx)
-        arrow_size = max(12.0, self.pen_width * 4.0)
+        arrow_size = max(14.0, self.pen_width * 4.5)
 
         p_wing1 = QPoint(
             int(end.x() - arrow_size * math.cos(angle - math.pi / 6)),
@@ -353,14 +587,16 @@ class AnnotationCanvas(QWidget):
     def paintEvent(self, event):
         painter = QPainter(self)
         if self._current_pixmap and not self._current_pixmap.isNull():
-            painter.drawPixmap(0, 0, self._current_pixmap)
+            # Draw internal 600x600 buffer scaled to current display widget size
+            painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+            painter.drawPixmap(0, 0, self.width(), self.height(), self._current_pixmap)
         else:
             painter.fillRect(self.rect(), QColor("#000000"))
 
         # Render live interactive preview during drag for shapes
-        if self._drawing and self.active_tool in ("arrow", "ellipse", "rect", "line"):
+        if self._drawing and self.active_tool in ("arrow", "ellipse", "rect", "line", "round_rect"):
             painter.setRenderHint(QPainter.Antialiasing, True)
-            pen = QPen(self.pen_color, self.pen_width, Qt.DashLine, Qt.RoundCap, Qt.RoundJoin)
+            pen = QPen(self.pen_color, max(1, int(self.pen_width * self.width() / self._buf_w)), Qt.DashLine, Qt.RoundCap, Qt.RoundJoin)
             painter.setPen(pen)
 
             if self.fill_mode == "solid":
@@ -372,14 +608,19 @@ class AnnotationCanvas(QWidget):
             else:
                 painter.setBrush(Qt.NoBrush)
 
+            dp1 = self._to_disp_coords(self._start_pos)
+            dp2 = self._to_disp_coords(self._current_pos)
+
             if self.active_tool == "ellipse":
-                painter.drawEllipse(QRect(self._start_pos, self._current_pos).normalized())
+                painter.drawEllipse(QRect(dp1, dp2).normalized())
             elif self.active_tool == "rect":
-                painter.drawRect(QRect(self._start_pos, self._current_pos).normalized())
+                painter.drawRect(QRect(dp1, dp2).normalized())
+            elif self.active_tool == "round_rect":
+                painter.drawRoundedRect(QRect(dp1, dp2).normalized(), 6, 6)
             elif self.active_tool == "line":
-                painter.drawLine(self._start_pos, self._current_pos)
+                painter.drawLine(dp1, dp2)
             elif self.active_tool == "arrow":
-                self._draw_arrow(painter, self._start_pos, self._current_pos)
+                self._draw_arrow(painter, dp1, dp2)
 
 
 class ThumbnailCard(QFrame):
@@ -390,7 +631,7 @@ class ThumbnailCard(QFrame):
         super().__init__(parent)
         self.image_path = image_path
         self.is_active = is_active
-        self.setFixedSize(98, 76)
+        self.setFixedSize(86, 66)
         self.setCursor(Qt.PointingHandCursor)
         self._init_ui()
 
@@ -409,7 +650,7 @@ class ThumbnailCard(QFrame):
         if self.image_path and os.path.exists(self.image_path):
             pix = QPixmap(self.image_path)
             if not pix.isNull():
-                self.lbl_img.setPixmap(pix.scaled(90, 68, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+                self.lbl_img.setPixmap(pix.scaled(80, 60, Qt.KeepAspectRatio, Qt.SmoothTransformation))
         lay.addWidget(self.lbl_img)
 
     def set_active(self, active: bool):
@@ -421,8 +662,8 @@ class ThumbnailCard(QFrame):
             self.setStyleSheet("""
                 QFrame#thumbCard {
                     background-color: #000000;
-                    border: 3px solid #16A34A;
-                    border-radius: 3px;
+                    border: 2.5px solid #22C55E;
+                    border-radius: 2px;
                 }
             """)
         else:
@@ -430,7 +671,7 @@ class ThumbnailCard(QFrame):
                 QFrame#thumbCard {
                     background-color: #1E293B;
                     border: 1px solid #475569;
-                    border-radius: 3px;
+                    border-radius: 2px;
                 }
                 QFrame#thumbCard:hover {
                     border: 1.5px solid #38BDF8;
@@ -456,8 +697,9 @@ class DrawingBoardDialog(QDialog):
     ):
         super().__init__(parent)
         self.setWindowTitle("Drawing Board with Captured Images")
-        self.resize(1080, 750)
-        self.setMinimumSize(980, 680)
+        # Compact dimensions designed to fit any 768p or scaled laptop screen comfortably
+        self.resize(960, 540)
+        self.setMinimumSize(850, 470)
         self.setWindowFlags(Qt.Window | Qt.WindowMinMaxButtonsHint | Qt.WindowCloseButtonHint)
         self.setStyleSheet("""
             QDialog {
@@ -468,13 +710,13 @@ class DrawingBoardDialog(QDialog):
             QMenuBar {
                 background-color: #F1F5F9;
                 color: #0F172A;
-                font-size: 12px;
+                font-size: 11px;
                 font-weight: 500;
                 border-bottom: 1px solid #94A3B8;
             }
             QMenuBar::item {
                 background: transparent;
-                padding: 4px 10px;
+                padding: 3px 8px;
             }
             QMenuBar::item:selected {
                 background-color: #0284C7;
@@ -489,18 +731,12 @@ class DrawingBoardDialog(QDialog):
                 background-color: #0284C7;
                 color: #FFFFFF;
             }
-            QStatusBar {
-                background-color: #F1F5F9;
-                color: #334155;
-                font-size: 11px;
-                border-top: 1px solid #94A3B8;
-            }
         """)
 
         self.patient_auto_id = patient_auto_id
         self.slot_index = slot_index
         self.current_image_path = initial_image_path
-        self.action: str = "close"  # "add", "blank", "close"
+        self.action: str = "close"
         self.result_pixmap: Optional[QPixmap] = None
 
         self._db = DatabaseService.get_instance()
@@ -533,7 +769,7 @@ class DrawingBoardDialog(QDialog):
 
         # Format Menu
         menu_fmt = menubar.addMenu("Format")
-        for w in (1, 2, 4, 6):
+        for w in (1, 2, 3, 5):
             act_w = menu_fmt.addAction(f"Pen Width: {w}px")
             act_w.triggered.connect(lambda checked=False, val=w: self._set_pen_width(val))
 
@@ -585,182 +821,120 @@ class DrawingBoardDialog(QDialog):
         root.setSpacing(0)
         root.setMenuBar(self.layout_menu)
 
-        # Main Workspace: Left Tools | Center Canvas | Right Thumbnails
+        # Main Workspace: Left Retro Toolbox | Center Canvas | Right Thumbnails
         workspace = QWidget()
         ws_layout = QHBoxLayout(workspace)
-        ws_layout.setContentsMargins(8, 8, 8, 8)
-        ws_layout.setSpacing(10)
+        ws_layout.setContentsMargins(6, 6, 6, 6)
+        ws_layout.setSpacing(8)
 
-        # 1. LEFT TOOLBOX
+        # -------------------------------------------------------------
+        # 1. LEFT RETRO TOOLBOX (Faithful to Reference Hisoft Image)
+        # -------------------------------------------------------------
         toolbox_frame = QFrame()
-        toolbox_frame.setFixedWidth(78)
+        toolbox_frame.setFixedWidth(56)
         toolbox_frame.setStyleSheet("""
             QFrame {
-                background-color: #E2E8F0;
-                border: 1px solid #94A3B8;
-                border-radius: 4px;
+                background-color: #CBD5E1;
+                border-top: 1.5px solid #FFFFFF;
+                border-left: 1.5px solid #FFFFFF;
+                border-right: 1.5px solid #64748B;
+                border-bottom: 1.5px solid #64748B;
             }
         """)
         tb_lay = QVBoxLayout(toolbox_frame)
-        tb_lay.setContentsMargins(4, 6, 4, 6)
-        tb_lay.setSpacing(6)
+        tb_lay.setContentsMargins(2, 4, 2, 4)
+        tb_lay.setSpacing(4)
 
-        # 2-column grid of tools
+        # 8 Rows x 2 Columns of Classic Vector Tools
         tools_grid = QGridLayout()
         tools_grid.setContentsMargins(0, 0, 0, 0)
-        tools_grid.setSpacing(4)
+        tools_grid.setSpacing(1)
 
-        # Tool button definition: (id, glyph, tooltip)
         tool_defs = [
-            ("select", "↖", "Selection Tool"),
-            ("pen", "✎", "Freehand Marker Pen"),
-            ("brush", "🖌", "Thick Clinical Brush"),
-            ("eraser", "⌫", "Eraser"),
-            ("dropper", "🧪", "Color Dropper"),
-            ("zoom", "🔍", "Magnifier"),
-            ("line", "╱", "Pointer Line"),
-            ("arrow", "➔", "Directional Pointer Arrow"),
-            ("ellipse", "○", "Draws an ellipse/circle to encircle lesions"),
-            ("rect", "□", "Draws bounding rectangle"),
-            ("text", "A", "Clinical Text Label"),
-            ("highlighter", "🖍", "Fluorescent Tissue Highlighter"),
+            # Row 0: Freeform Select / Rectangular Select
+            ("select_free", "Free-form Select"),
+            ("select_rect", "Select Rectangle"),
+            # Row 1: Eraser / Fill Bucket
+            ("eraser", "Eraser / Color Eraser"),
+            ("fill", "Fill with Color"),
+            # Row 2: Dropper / Magnifier
+            ("dropper", "Pick Color (Dropper)"),
+            ("magnifier", "Magnifier"),
+            # Row 3: Pencil / Brush
+            ("pencil", "Pencil (Freehand Marker)"),
+            ("brush", "Clinical Brush"),
+            # Row 4: Airbrush / Text
+            ("airbrush", "Airbrush (Fluorescent Tissue Highlighter)"),
+            ("text", "Text Annotation"),
+            # Row 5: Line / Directional Arrow
+            ("line", "Line"),
+            ("arrow", "Clinical Pointer Arrow (Identify Lesions)"),
+            # Row 6: Rectangle / Polygon
+            ("rect", "Rectangle"),
+            ("polygon", "Polygon"),
+            # Row 7: Ellipse / Rounded Rectangle
+            ("ellipse", "Ellipse / Circle (Encircle Polyps & Findings)"),
+            ("round_rect", "Rounded Rectangle"),
         ]
 
-        self.tool_buttons: Dict[str, QPushButton] = {}
-        for idx, (t_id, glyph, tip) in enumerate(tool_defs):
+        self.tool_buttons: Dict[str, PaintToolButton] = {}
+        for idx, (t_id, tip) in enumerate(tool_defs):
             r, c = idx // 2, idx % 2
-            btn = QPushButton(glyph)
-            btn.setFixedSize(32, 32)
-            btn.setToolTip(tip)
-            btn.setCursor(Qt.PointingHandCursor)
-            btn.setStyleSheet("""
-                QPushButton {
-                    background-color: #F8FAFC;
-                    color: #0F172A;
-                    border: 1px solid #CBD5E1;
-                    border-radius: 3px;
-                    font-size: 14px;
-                    font-weight: bold;
-                }
-                QPushButton:hover {
-                    background-color: #E0F2FE;
-                    border-color: #0284C7;
-                }
-                QPushButton:checked {
-                    background-color: #BAE6FD;
-                    border: 2px solid #0284C7;
-                    color: #0369A1;
-                }
-            """)
-            btn.setCheckable(True)
+            btn = PaintToolButton(t_id, tip)
             btn.clicked.connect(lambda checked=False, tid=t_id: self._select_tool(tid))
             tools_grid.addWidget(btn, r, c)
             self.tool_buttons[t_id] = btn
 
         tb_lay.addLayout(tools_grid)
-        tb_lay.addSpacing(6)
+        tb_lay.addSpacing(2)
 
-        # Stroke Width Selector (4 dots)
-        width_box = QFrame()
-        width_box.setStyleSheet("background: #F1F5F9; border: 1px solid #CBD5E1; border-radius: 3px;")
-        w_lay = QVBoxLayout(width_box)
-        w_lay.setContentsMargins(4, 4, 4, 4)
-        w_lay.setSpacing(3)
-        self.width_buttons: Dict[int, QPushButton] = {}
-        for w_val, w_label in [(1, "•"), (2, "●"), (4, "⚫"), (6, "⬛")]:
-            wb = QPushButton(w_label)
-            wb.setFixedHeight(18)
-            wb.setToolTip(f"Width: {w_val}px")
-            wb.setCursor(Qt.PointingHandCursor)
-            wb.setStyleSheet("""
-                QPushButton {
-                    background: transparent;
-                    border: none;
-                    color: #334155;
-                    font-size: 11px;
-                }
-                QPushButton:hover {
-                    background: #E2E8F0;
-                }
-                QPushButton:checked {
-                    background: #0284C7;
-                    color: #FFFFFF;
-                    border-radius: 2px;
-                }
-            """)
-            wb.setCheckable(True)
-            wb.clicked.connect(lambda checked=False, val=w_val: self._set_pen_width(val))
-            w_lay.addWidget(wb)
-            self.width_buttons[w_val] = wb
-        tb_lay.addWidget(width_box)
+        # Line Width Selector Box (4 Thicknesses)
+        self.width_selector = LineWidthSelector(current_width=3, parent=self)
+        self.width_selector.width_changed.connect(self._set_pen_width)
+        tb_lay.addWidget(self.width_selector)
+        tb_lay.addSpacing(2)
 
-        # Fill Style Selector
-        fill_box = QFrame()
-        fill_box.setStyleSheet("background: #F1F5F9; border: 1px solid #CBD5E1; border-radius: 3px;")
-        f_lay = QVBoxLayout(fill_box)
-        f_lay.setContentsMargins(4, 4, 4, 4)
-        f_lay.setSpacing(3)
-        self.fill_buttons: Dict[str, QPushButton] = {}
-        for f_val, f_label in [("outline", "Outline"), ("semi", "Semi"), ("solid", "Solid")]:
-            fb = QPushButton(f_label)
-            fb.setFixedHeight(18)
-            fb.setToolTip(f"Fill Style: {f_label}")
-            fb.setCursor(Qt.PointingHandCursor)
-            fb.setStyleSheet("""
-                QPushButton {
-                    background: transparent;
-                    border: none;
-                    color: #334155;
-                    font-size: 9px;
-                    font-weight: 600;
-                }
-                QPushButton:hover {
-                    background: #E2E8F0;
-                }
-                QPushButton:checked {
-                    background: #0284C7;
-                    color: #FFFFFF;
-                    border-radius: 2px;
-                }
-            """)
-            fb.setCheckable(True)
-            fb.clicked.connect(lambda checked=False, fval=f_val: self._set_fill_mode(fval))
-            f_lay.addWidget(fb)
-            self.fill_buttons[f_val] = fb
-        tb_lay.addWidget(fill_box)
+        # Fill Style Selector Box (Outline, Semi, Solid)
+        self.fill_selector = FillStyleSelector(current_style="outline", parent=self)
+        self.fill_selector.style_changed.connect(self._set_fill_mode)
+        tb_lay.addWidget(self.fill_selector)
         tb_lay.addStretch()
 
         ws_layout.addWidget(toolbox_frame)
 
-        # 2. CENTER CANVAS WORKSPACE
-        canvas_scroll = QScrollArea()
-        canvas_scroll.setWidgetResizable(True)
-        canvas_scroll.setAlignment(Qt.AlignCenter)
-        canvas_scroll.setStyleSheet("QScrollArea { background-color: #64748B; border: 1px solid #475569; }")
+        # -------------------------------------------------------------
+        # 2. CENTER CANVAS WORKSPACE (Compact & Centered)
+        # -------------------------------------------------------------
+        canvas_container = QWidget()
+        canvas_container.setStyleSheet("background-color: #64748B;")
+        c_lay = QVBoxLayout(canvas_container)
+        c_lay.setContentsMargins(0, 0, 0, 0)
+        c_lay.setAlignment(Qt.AlignCenter)
 
         self.canvas = AnnotationCanvas(self)
         self.canvas.cursor_moved.connect(self._update_coord_status)
         self.canvas.tool_message.connect(self._update_tool_message)
-        canvas_scroll.setWidget(self.canvas)
-        ws_layout.addWidget(canvas_scroll, 1)
+        c_lay.addWidget(self.canvas)
+        ws_layout.addWidget(canvas_container, 1)
 
+        # -------------------------------------------------------------
         # 3. RIGHT THUMBNAIL RAIL
+        # -------------------------------------------------------------
         right_panel = QFrame()
-        right_panel.setFixedWidth(230)
+        right_panel.setFixedWidth(200)
         right_panel.setStyleSheet("""
             QFrame {
                 background-color: #475569;
                 border: 1px solid #334155;
-                border-radius: 4px;
             }
         """)
         rp_lay = QVBoxLayout(right_panel)
-        rp_lay.setContentsMargins(6, 6, 6, 6)
-        rp_lay.setSpacing(6)
+        rp_lay.setContentsMargins(4, 4, 4, 4)
+        rp_lay.setSpacing(4)
 
         rp_title = QLabel("Captured Images")
         rp_title.setAlignment(Qt.AlignCenter)
-        rp_title.setStyleSheet("font-size: 12px; font-weight: 700; color: #FFFFFF; border: none; background: transparent;")
+        rp_title.setStyleSheet("font-size: 11px; font-weight: 700; color: #FFFFFF; border: none; background: transparent;")
         rp_lay.addWidget(rp_title)
 
         thumb_scroll = QScrollArea()
@@ -770,8 +944,8 @@ class DrawingBoardDialog(QDialog):
         self.thumb_container = QWidget()
         self.thumb_container.setStyleSheet("background-color: #334155;")
         self.thumb_grid = QGridLayout(self.thumb_container)
-        self.thumb_grid.setContentsMargins(4, 4, 4, 4)
-        self.thumb_grid.setSpacing(6)
+        self.thumb_grid.setContentsMargins(2, 2, 2, 2)
+        self.thumb_grid.setSpacing(4)
 
         thumb_scroll.setWidget(self.thumb_container)
         rp_lay.addWidget(thumb_scroll, 1)
@@ -780,34 +954,43 @@ class DrawingBoardDialog(QDialog):
         root.addWidget(workspace, 1)
 
         # -------------------------------------------------------------
-        # BOTTOM BAR: Color Swatch + Palette + Action Buttons
+        # 4. COMPACT BOTTOM BAR: Palette + Status + Actions (<46px)
         # -------------------------------------------------------------
         bottom_bar = QFrame()
-        bottom_bar.setFixedHeight(64)
+        bottom_bar.setFixedHeight(46)
         bottom_bar.setStyleSheet("""
             QFrame {
-                background-color: #E2E8F0;
+                background-color: #CBD5E1;
                 border-top: 1.5px solid #94A3B8;
             }
         """)
         bb_lay = QHBoxLayout(bottom_bar)
-        bb_lay.setContentsMargins(10, 6, 10, 6)
-        bb_lay.setSpacing(12)
+        bb_lay.setContentsMargins(6, 4, 6, 4)
+        bb_lay.setSpacing(8)
 
-        # Active Color Swatch Indicator
-        self.swatch_btn = QPushButton()
-        self.swatch_btn.setFixedSize(38, 38)
-        self.swatch_btn.setToolTip("Active Primary Color")
-        self.swatch_btn.setCursor(Qt.PointingHandCursor)
-        self.swatch_btn.clicked.connect(self._choose_custom_color)
-        bb_lay.addWidget(self.swatch_btn)
+        # Overlapping Foreground / Background Color Boxes (MS Paint style)
+        color_box_frame = QFrame()
+        color_box_frame.setFixedSize(36, 36)
+        color_box_frame.setStyleSheet("background: transparent; border: none;")
 
-        # 28-Color Palette
+        self.bg_swatch = QLabel(color_box_frame)
+        self.bg_swatch.setGeometry(12, 12, 20, 20)
+        self.bg_swatch.setStyleSheet("background-color: #FFFFFF; border: 1.5px solid #475569;")
+
+        self.fg_swatch = QLabel(color_box_frame)
+        self.fg_swatch.setGeometry(4, 4, 20, 20)
+        self.fg_swatch.setStyleSheet("background-color: #DC2626; border: 1.5px solid #000000;")
+        self.fg_swatch.setCursor(Qt.PointingHandCursor)
+        self.fg_swatch.mousePressEvent = lambda e: self._choose_custom_color()
+
+        bb_lay.addWidget(color_box_frame)
+
+        # 28-Color Palette (2 rows x 14 columns, compact 13x13px swatches)
         palette_box = QWidget()
         palette_box.setStyleSheet("background: transparent; border: none;")
         pal_grid = QGridLayout(palette_box)
         pal_grid.setContentsMargins(0, 0, 0, 0)
-        pal_grid.setSpacing(2)
+        pal_grid.setSpacing(1)
 
         colors_row1 = [
             "#000000", "#78716C", "#7F1D1D", "#DC2626", "#EA580C", "#D97706",
@@ -830,74 +1013,68 @@ class DrawingBoardDialog(QDialog):
         bb_lay.addWidget(palette_box)
 
         # Status text
-        self.lbl_status = QLabel("Draws an ellipse with the selected outline width and fill style")
-        self.lbl_status.setStyleSheet("color: #334155; font-size: 11px; font-weight: 500; border: none; background: transparent;")
+        self.lbl_status = QLabel("Draws an ellips with the selected outline width and fill style")
+        self.lbl_status.setStyleSheet("color: #1E293B; font-size: 11px; font-weight: 500; border: none; background: transparent;")
         bb_lay.addWidget(self.lbl_status, 1)
 
-        # Coordinates readout
-        self.lbl_coords = QLabel("0, 0")
-        self.lbl_coords.setFixedWidth(70)
-        self.lbl_coords.setAlignment(Qt.AlignCenter)
-        self.lbl_coords.setStyleSheet("color: #475569; font-size: 11px; font-weight: 600; border: none; background: transparent;")
-        bb_lay.addWidget(self.lbl_coords)
-
-        # 3 Action Buttons (matching reference UI)
+        # Action Buttons (matching reference UI)
         btn_close = QPushButton("CLOSE")
-        btn_close.setFixedSize(90, 36)
+        btn_close.setFixedSize(76, 30)
         btn_close.setCursor(Qt.PointingHandCursor)
         btn_close.setStyleSheet("""
             QPushButton {
                 background-color: #831843;
                 color: #FFFFFF;
                 font-weight: 700;
-                font-size: 12px;
+                font-size: 11px;
                 border: 1px solid #701A75;
-                border-radius: 4px;
+                border-radius: 2px;
             }
-            QPushButton:hover {
-                background-color: #9D174D;
-            }
+            QPushButton:hover { background-color: #9D174D; }
         """)
         btn_close.clicked.connect(self.reject)
         bb_lay.addWidget(btn_close)
 
         btn_blank = QPushButton("Leave Blank")
-        btn_blank.setFixedSize(100, 36)
+        btn_blank.setFixedSize(88, 30)
         btn_blank.setCursor(Qt.PointingHandCursor)
         btn_blank.setStyleSheet("""
             QPushButton {
                 background-color: #FFFFFF;
                 color: #0F172A;
                 font-weight: 700;
-                font-size: 12px;
+                font-size: 11px;
                 border: 1.5px solid #0284C7;
-                border-radius: 4px;
+                border-radius: 2px;
             }
-            QPushButton:hover {
-                background-color: #E0F2FE;
-            }
+            QPushButton:hover { background-color: #E0F2FE; }
         """)
         btn_blank.clicked.connect(self._handle_leave_blank)
         bb_lay.addWidget(btn_blank)
 
         btn_add = QPushButton("Add This Image")
-        btn_add.setFixedSize(120, 36)
+        btn_add.setFixedSize(108, 30)
         btn_add.setCursor(Qt.PointingHandCursor)
         btn_add.setStyleSheet("""
             QPushButton {
                 background-color: #0284C7;
                 color: #FFFFFF;
                 font-weight: 700;
-                font-size: 12px;
+                font-size: 11px;
                 border: 1px solid #0369A1;
-                border-radius: 4px;
+                border-radius: 2px;
             }
-            QPushButton:hover {
-                background-color: #0369A1;
-            }
+            QPushButton:hover { background-color: #0369A1; }
         """)
         btn_add.clicked.connect(self._handle_add_image)
         bb_lay.addWidget(btn_add)
+
+        # Coordinates readout at far right
+        self.lbl_coords = QLabel("375,200")
+        self.lbl_coords.setFixedWidth(64)
+        self.lbl_coords.setAlignment(Qt.AlignCenter)
+        self.lbl_coords.setStyleSheet("color: #475569; font-size: 10px; font-weight: 600; border: none; background: transparent;")
+        bb_lay.addWidget(self.lbl_coords)
 
         root.addWidget(bottom_bar)
 
@@ -909,16 +1086,16 @@ class DrawingBoardDialog(QDialog):
 
     def _make_color_button(self, hex_col: str) -> QPushButton:
         btn = QPushButton()
-        btn.setFixedSize(16, 16)
+        btn.setFixedSize(13, 13)
         btn.setCursor(Qt.PointingHandCursor)
         btn.setToolTip(hex_col)
-        btn.setStyleSheet(f"background-color: {hex_col}; border: 1px solid #64748B; border-radius: 1px;")
+        btn.setStyleSheet(f"background-color: {hex_col}; border: 1px solid #475569; border-radius: 0px;")
         btn.clicked.connect(lambda checked=False, col=hex_col: self._set_active_color(QColor(col)))
         return btn
 
     def _set_active_color(self, color: QColor):
         self.canvas.pen_color = color
-        self.swatch_btn.setStyleSheet(f"background-color: {color.name()}; border: 2px solid #0F172A; border-radius: 3px;")
+        self.fg_swatch.setStyleSheet(f"background-color: {color.name()}; border: 1.5px solid #000000;")
 
     def _choose_custom_color(self):
         from PySide6.QtWidgets import QColorDialog
@@ -932,33 +1109,37 @@ class DrawingBoardDialog(QDialog):
         self.canvas.active_tool = tool_id
 
         tips = {
-            "select": "Select or drag annotation elements",
-            "pen": "Freehand marker pen for drawing contours and margins",
-            "brush": "Thick clinical brush for tissue highlighting",
-            "eraser": "Eraser tool to remove annotations",
-            "dropper": "Sample color directly from patient image",
-            "zoom": "Magnifier to inspect mucosal detail",
-            "line": "Draws straight reference pointer line",
-            "arrow": "Draws directional pointer arrow pointing to lesion/pathology",
-            "ellipse": "Draws an ellipse or circle to encircle lesions and polyps",
-            "rect": "Draws rectangular bounding frame around pathology",
-            "text": "Add text finding note (e.g., 'Polyp 5mm', 'Ulcer')",
-            "highlighter": "Semi-transparent fluorescent highlighter"
+            "select_free": "Selects a free-form part of the picture with the specified shape",
+            "select_rect": "Selects a rectangular part of the picture with the specified shape",
+            "eraser": "Erases a portion of the picture, using the selected eraser shape",
+            "fill": "Fills an area with the current drawing color",
+            "dropper": "Picks up a color from the picture for drawing",
+            "magnifier": "Changes the magnification",
+            "pencil": "Draws a free-form line one pixel wide",
+            "brush": "Draws using a brush with the selected shape and size",
+            "airbrush": "Draws using an airbrush of the selected size",
+            "text": "Inserts text into the picture",
+            "line": "Draws a straight line with the selected line width",
+            "arrow": "Draws a clinical pointer arrow to identify lesions and findings",
+            "rect": "Draws a rectangle with the selected fill style",
+            "polygon": "Draws a polygon with the selected fill style",
+            "ellipse": "Draws an ellips with the selected outline width and fill style",
+            "round_rect": "Draws a rounded rectangle with the selected fill style"
         }
         self.lbl_status.setText(tips.get(tool_id, ""))
 
     def _set_pen_width(self, width: int):
         self.canvas.pen_width = width
-        for val, wb in self.width_buttons.items():
-            wb.setChecked(val == width)
+        self.width_selector.current_width = width
+        self.width_selector.update()
 
     def _set_fill_mode(self, mode: str):
         self.canvas.fill_mode = mode
-        for m, fb in self.fill_buttons.items():
-            fb.setChecked(m == mode)
+        self.fill_selector.current_style = mode
+        self.fill_selector.update()
 
     def _update_coord_status(self, x: int, y: int):
-        self.lbl_coords.setText(f"{x}, {y}")
+        self.lbl_coords.setText(f"{x},{y}")
 
     def _update_tool_message(self, msg: str):
         self.lbl_status.setText(msg)
@@ -970,14 +1151,13 @@ class DrawingBoardDialog(QDialog):
         images = self._db.get_study_images(self.patient_auto_id) if self.patient_auto_id else []
         self._thumb_cards.clear()
 
-        # Clear existing layout
         while self.thumb_grid.count():
             item = self.thumb_grid.takeAt(0)
             if item.widget():
                 item.widget().setParent(None)
 
         if not images:
-            lbl_empty = QLabel("No captures found for this patient.")
+            lbl_empty = QLabel("No captures.")
             lbl_empty.setStyleSheet("color: #94A3B8; font-size: 11px;")
             self.thumb_grid.addWidget(lbl_empty, 0, 0, 1, 2)
             return
@@ -1024,10 +1204,8 @@ class DrawingBoardDialog(QDialog):
         )
         if ans == QMessageBox.Yes:
             try:
-                # Remove file from disk
                 if os.path.exists(self.current_image_path):
                     os.remove(self.current_image_path)
-                # Refresh thumbnails
                 self.current_image_path = None
                 self._load_patient_thumbnails()
                 self._load_initial_image()
