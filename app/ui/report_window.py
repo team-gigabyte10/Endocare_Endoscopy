@@ -415,7 +415,7 @@ class ImageSlotWidget(QFrame):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(1, 1, 1, 1)
-        layout.setSpacing(1)
+        layout.setSpacing(0)
 
         # Image Display Area (Square 1:1)
         self.img_label = QLabel()
@@ -426,39 +426,15 @@ class ImageSlotWidget(QFrame):
         self.img_label.mousePressEvent = self._on_clicked
         layout.addWidget(self.img_label, 1)
 
-        # Image Title at bottom
+        # Headless title holder (hidden from frame UI per clinical requirement)
         self.title_input = QLineEdit()
-        self.title_input.setPlaceholderText("(Image Title)")
-        self.title_input.setAlignment(Qt.AlignCenter)
-        self.title_input.setStyleSheet("""
-            QLineEdit {
-                background: #FFFFFF;
-                border: none;
-                color: #000000;
-                font-size: 10px;
-                font-family: 'Segoe UI', Arial, sans-serif;
-                font-weight: 600;
-                padding: 1px 2px;
-                height: 14px;
-                margin: 0px;
-            }
-            QLineEdit:focus {
-                background: #FFFFFF;
-                border: 1px solid #0284C7;
-                border-radius: 2px;
-            }
-        """)
-        layout.addWidget(self.title_input)
+        self.title_input.setVisible(False)
 
     def set_image(self, file_path: Optional[str], caption: str = "", crop_cfg: Optional[Dict[str, Any]] = None):
         self.image_path = file_path
         self._crop_cfg = crop_cfg
-        if caption and caption != "(Image Title)":
-            self.caption = caption
-            self.title_input.setText(caption)
-        else:
-            self.caption = ""
-            self.title_input.clear()
+        self.caption = caption if (caption and caption != "(Image Title)") else ""
+        self.title_input.setText(self.caption)
 
         if file_path and os.path.exists(file_path):
             self._pixmap = auto_crop_endoscopy_image(file_path, crop_cfg=self._crop_cfg)
@@ -583,7 +559,7 @@ class ProcedureReportWindow(QWidget):
         self._assets_dir = get_asset_path()
         self._captures_dir = get_captures_dir()
         
-        self.current_layout_preset = 6  # Default to 6-image layout (3 Top Horizontal + 3 Right Vertical)
+        self.current_layout_preset = 4  # Default to 4-image layout
         self.image_slots: List[ImageSlotWidget] = []
 
         # Build full UI
