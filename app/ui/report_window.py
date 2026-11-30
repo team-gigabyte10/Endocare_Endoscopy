@@ -10,6 +10,9 @@ import sys
 import datetime
 from typing import Optional, Dict, Any, List
 
+import cv2
+import numpy as np
+
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel,
     QLineEdit, QPushButton, QFrame, QTextEdit, QComboBox,
@@ -140,16 +143,253 @@ class CircularPresetButton(QPushButton):
                 ry = int(cy - 13 + gy * 7)
                 painter.drawRect(rx, ry, 7, 5)
         else:
-            # 2 columns x 3 vertical rows grid (6)
-            for gx in range(2):
-                for gy in range(3):
-                    rx = int(cx + 3 + gx * 7)
-                    ry = int(cy - 10 + gy * 7)
-                    painter.drawRect(rx, ry, 5, 5)
+            # 6: 3 top horizontal + 3 right vertical
+            # 3 top mini squares
+            painter.drawRect(int(cx - 2), int(cy - 12), 4, 3)
+            painter.drawRect(int(cx + 4), int(cy - 12), 4, 3)
+            painter.drawRect(int(cx + 10), int(cy - 12), 4, 3)
+            # 3 right vertical mini squares
+            painter.drawRect(int(cx + 10), int(cy - 6), 4, 3)
+            painter.drawRect(int(cx + 10), int(cy - 1), 4, 3)
+            painter.drawRect(int(cx + 10), int(cy + 4), 4, 3)
+
+
+def auto_crop_endoscopy_image(file_path: str, crop_cfg: Optional[Dict[str, Any]] = None) -> Optional[QPixmap]:
+    """
+    Intelligently crops endoscopy captures for report presentation.
+    1. If calibrated crop settings exist in SQLite and enabled, crops by normalized points.
+    2. Otherwise, automatically detects circular or rectangular endoscopy active region by removing
+       black borders, DirectShow letterboxing, or status banners.
+    """
+    if not file_path or not os.path.exists(file_path):
+        return None
+    try:
+        # Load image with cv2 to perform high-quality spatial analysis
+        bgr = cv2.imread(file_path)
+        if bgr is None:
+            pix = QPixmap(file_path)
+            return pix if not pix.isNull() else None
+
+        h, w = bgr.shape[:2]
+
+        # 1. Check calibrated SQLite 2-point crop
+        if crop_cfg and crop_cfg.get("enabled"):
+            x1 = int(min(crop_cfg.get("x1", 0.0), crop_cfg.get("x2", 1.0)) * w)
+            x2 = int(max(crop_cfg.get("x1", 0.0), crop_cfg.get("x2", 1.0)) * w)
+            y1 = int(min(crop_cfg.get("y1", 0.0), crop_cfg.get("y2", 1.0)) * h)
+            y2 = int(max(crop_cfg.get("y1", 0.0), crop_cfg.get("y2", 1.0)) * h)
+            x1, x2 = max(0, min(w - 1, x1)), max(0, min(w, x2))
+            y1, y2 = max(0, min(h - 1, y1)), max(0, min(h, y2))
+            if (x2 - x1) >= 40 and (y2 - y1) >= 40:
+                bgr = bgr[y1:y2, x1:x2]
+                h, w = bgr.shape[:2]
+
+        # 2. Automated black border / scope letterbox detection
+        gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+        # Threshold: any pixel brighter than 18 is tissue/content (not black border)
+        mask = gray > 18
+        if np.any(mask):
+            rows = np.any(mask, axis=1)
+            cols = np.any(mask, axis=0)
+            ymin, ymax = np.where(rows)[0][[0, -1]]
+            xmin, xmax = np.where(cols)[0][[0, -1]]
+
+            # Ensure minimum margin and validity
+            pad = 2
+            ymin = max(0, ymin - pad)
+            ymax = min(h, ymax + pad + 1)
+            xmin = max(0, xmin - pad)
+            xmax = min(w, xmax + pad + 1)
+
+            # Only crop if black borders exceed at least 3% of the image
+            if (ymax - ymin) < (h * 0.97) or (xmax - xmin) < (w * 0.97):
+                if (xmax - xmin) >= 40 and (ymax - ymin) >= 40:
+                    bgr = bgr[ymin:ymax, xmin:xmax]
+                    h, w = bgr.shape[:2]
+
+        # 3. Center-crop to 1:1 Square (600x600 ultra-clear endoscopic field)
+        sq_size = min(h, w)
+        if sq_size >= 40:
+            sy = (h - sq_size) // 2
+            sx = (w - sq_size) // 2
+            bgr = bgr[sy:sy + sq_size, sx:sx + sq_size]
+
+        # Resize to standard ultra-clear 600x600 for sharp A4 print and high-DPI displays
+        bgr = cv2.resize(bgr, (600, 600), interpolation=cv2.INTER_AREA)
+
+        # Convert back to QPixmap
+        rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+        fh, fw, ch = rgb.shape
+        bytes_per_line = ch * fw
+        qimg = QImage(rgb.data, fw, fh, bytes_per_line, QImage.Format_RGB888)
+        return QPixmap.fromImage(qimg.copy())
+    except Exception:
+        pix = QPixmap(file_path)
+        return pix if not pix.isNull() else None
+
+
+class StudyImagePickerDialog(QDialog):
+    """
+    Modal picker displaying all captured images for the active patient.
+    Allows clinicians to tap/click any thumbnail to replace the image slot.
+    """
+    def __init__(self, patient_auto_id: str, slot_index: int, current_path: Optional[str] = None, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(f"Select Image for Frame #{slot_index + 1}")
+        self.setFixedSize(540, 420)
+        self.setWindowFlags(Qt.Dialog | Qt.WindowCloseButtonHint)
+        self.setStyleSheet("""
+            QDialog {
+                background-color: #1E293B;
+                color: #FFFFFF;
+                font-family: 'Segoe UI', Arial, sans-serif;
+            }
+            QLabel {
+                color: #FFFFFF;
+            }
+            QPushButton {
+                background: #334155;
+                color: #FFFFFF;
+                border: 1px solid #475569;
+                border-radius: 4px;
+                padding: 5px 12px;
+                font-weight: 600;
+            }
+            QPushButton:hover {
+                background: #0284C7;
+                border-color: #38BDF8;
+            }
+        """)
+        self.selected_path: Optional[str] = None
+        self.action: str = "keep"  # "select", "clear", "keep"
+        self._db = DatabaseService.get_instance()
+        self._patient_auto_id = patient_auto_id
+        self._slot_index = slot_index
+        self._current_path = current_path
+        self._init_ui()
+
+    def _init_ui(self):
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(14, 12, 14, 12)
+        layout.setSpacing(10)
+
+        # Header Title
+        hdr = QLabel(f"Tap any image to set Frame #{self._slot_index + 1}")
+        hdr.setStyleSheet("font-size: 13px; font-weight: 700; color: #38BDF8;")
+        layout.addWidget(hdr)
+
+        # Scroll area for thumbnails
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setStyleSheet("QScrollArea { border: 1px solid #334155; background: #0F172A; }")
+        
+        container = QWidget()
+        container.setStyleSheet("background: #0F172A;")
+        grid = QGridLayout(container)
+        grid.setContentsMargins(8, 8, 8, 8)
+        grid.setSpacing(10)
+
+        images = self._db.get_study_images(self._patient_auto_id) if self._patient_auto_id else []
+        col_count = 3
+        if images:
+            for idx, img_rec in enumerate(images):
+                p = img_rec.get("file_path", "")
+                if not p or not os.path.exists(p):
+                    continue
+                row, col = idx // col_count, idx % col_count
+
+                card = QFrame()
+                card.setFixedSize(150, 145)
+                card.setCursor(Qt.PointingHandCursor)
+                is_cur = (p == self._current_path)
+                border_col = "#10B981" if is_cur else "#334155"
+                card.setStyleSheet(f"""
+                    QFrame {{
+                        background: #1E293B;
+                        border: 2px solid {border_col};
+                        border-radius: 6px;
+                    }}
+                    QFrame:hover {{
+                        border-color: #38BDF8;
+                        background: #253347;
+                    }}
+                """)
+                card_lay = QVBoxLayout(card)
+                card_lay.setContentsMargins(4, 4, 4, 4)
+                card_lay.setSpacing(2)
+
+                lbl_thumb = QLabel()
+                lbl_thumb.setAlignment(Qt.AlignCenter)
+                lbl_thumb.setFixedSize(140, 110)
+                pix = QPixmap(p)
+                if not pix.isNull():
+                    lbl_thumb.setPixmap(pix.scaled(140, 110, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+                card_lay.addWidget(lbl_thumb)
+
+                frame_no = img_rec.get("frame_number", idx + 1)
+                lbl_cap = QLabel(f"Frame #{frame_no}")
+                lbl_cap.setAlignment(Qt.AlignCenter)
+                lbl_cap.setStyleSheet("font-size: 11px; font-weight: bold; color: #CBD5E1;")
+                card_lay.addWidget(lbl_cap)
+
+                # Tap card handler
+                def _make_handler(path_str):
+                    return lambda e: self._on_image_picked(path_str)
+                card.mousePressEvent = _make_handler(p)
+                grid.addWidget(card, row, col)
+        else:
+            lbl_empty = QLabel("No captured images found for this patient in database.\nUse 'Browse Disk...' to select an external image.")
+            lbl_empty.setAlignment(Qt.AlignCenter)
+            lbl_empty.setStyleSheet("color: #94A3B8; font-size: 12px; padding: 30px;")
+            grid.addWidget(lbl_empty, 0, 0, 1, col_count)
+
+        scroll.setWidget(container)
+        layout.addWidget(scroll, 1)
+
+        # Bottom buttons
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
+
+        btn_browse = QPushButton("📁 Browse Disk...")
+        btn_browse.setCursor(Qt.PointingHandCursor)
+        btn_browse.clicked.connect(self._on_browse_disk)
+        btn_row.addWidget(btn_browse)
+
+        btn_clear = QPushButton("🗑 Clear Frame")
+        btn_clear.setCursor(Qt.PointingHandCursor)
+        btn_clear.setStyleSheet("background: #7F1D1D; border-color: #991B1B;")
+        btn_clear.clicked.connect(self._on_clear_frame)
+        btn_row.addWidget(btn_clear)
+
+        btn_row.addStretch()
+
+        btn_cancel = QPushButton("Cancel")
+        btn_cancel.setCursor(Qt.PointingHandCursor)
+        btn_cancel.clicked.connect(self.reject)
+        btn_row.addWidget(btn_cancel)
+
+        layout.addLayout(btn_row)
+
+    def _on_image_picked(self, path: str):
+        self.selected_path = path
+        self.action = "select"
+        self.accept()
+
+    def _on_browse_disk(self):
+        f, _ = QFileDialog.getOpenFileName(self, "Select Image File", "", "Images (*.png *.jpg *.jpeg *.bmp)")
+        if f and os.path.exists(f):
+            self.selected_path = f
+            self.action = "select"
+            self.accept()
+
+    def _on_clear_frame(self):
+        self.selected_path = None
+        self.action = "clear"
+        self.accept()
 
 
 class ImageSlotWidget(QFrame):
-    """Individual Endoscopy Image Frame with lavender background and clickable title."""
+    """Individual Endoscopy Image Frame with auto-crop and clickable title."""
     image_selected = Signal(object)
 
     def __init__(self, index: int, parent=None):
@@ -158,47 +398,48 @@ class ImageSlotWidget(QFrame):
         self.image_path: Optional[str] = None
         self.caption = f"Image {index + 1}"
         self._pixmap: Optional[QPixmap] = None
+        self._crop_cfg = None
         self._init_ui()
 
     def _init_ui(self):
         self.setStyleSheet("""
             QFrame#imageSlotContainer {
-                background-color: #CCD3FB;
-                border: 1px solid #B8C0F4;
+                background-color: #FFFFFF;
+                border: 1px solid #94A3B8;
                 border-radius: 2px;
             }
         """)
         self.setObjectName("imageSlotContainer")
-        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        self.setMinimumHeight(130)
-        self.setMaximumHeight(175)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setFixedHeight(152)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(2, 2, 2, 2)
-        layout.setSpacing(2)
+        layout.setContentsMargins(1, 1, 1, 1)
+        layout.setSpacing(1)
 
-        # Image Display Area
+        # Image Display Area (Square 1:1)
         self.img_label = QLabel()
         self.img_label.setAlignment(Qt.AlignCenter)
-        self.img_label.setStyleSheet("background-color: transparent;")
+        self.img_label.setStyleSheet("background-color: #000000; border-radius: 1px;")
         self.img_label.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.img_label.setCursor(Qt.PointingHandCursor)
         self.img_label.mousePressEvent = self._on_clicked
         layout.addWidget(self.img_label, 1)
 
         # Image Title at bottom
-        self.title_input = QLineEdit("(Image Title)")
+        self.title_input = QLineEdit()
+        self.title_input.setPlaceholderText("(Image Title)")
         self.title_input.setAlignment(Qt.AlignCenter)
         self.title_input.setStyleSheet("""
             QLineEdit {
-                background: transparent;
+                background: #FFFFFF;
                 border: none;
                 color: #000000;
                 font-size: 10px;
                 font-family: 'Segoe UI', Arial, sans-serif;
                 font-weight: 600;
                 padding: 1px 2px;
-                height: 15px;
+                height: 14px;
                 margin: 0px;
             }
             QLineEdit:focus {
@@ -209,16 +450,18 @@ class ImageSlotWidget(QFrame):
         """)
         layout.addWidget(self.title_input)
 
-    def set_image(self, file_path: Optional[str], caption: str = ""):
+    def set_image(self, file_path: Optional[str], caption: str = "", crop_cfg: Optional[Dict[str, Any]] = None):
         self.image_path = file_path
-        if caption:
+        self._crop_cfg = crop_cfg
+        if caption and caption != "(Image Title)":
             self.caption = caption
             self.title_input.setText(caption)
         else:
-            self.title_input.setText("(Image Title)")
+            self.caption = ""
+            self.title_input.clear()
 
         if file_path and os.path.exists(file_path):
-            self._pixmap = QPixmap(file_path)
+            self._pixmap = auto_crop_endoscopy_image(file_path, crop_cfg=self._crop_cfg)
         else:
             self._pixmap = None
         self._refresh_pixmap()
@@ -229,19 +472,37 @@ class ImageSlotWidget(QFrame):
 
     def _refresh_pixmap(self):
         if self._pixmap and not self._pixmap.isNull():
-            avail_w = max(40, self.img_label.width() - 4)
-            avail_h = max(40, self.img_label.height() - 4)
-            scaled = self._pixmap.scaled(avail_w, avail_h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-            self.img_label.setPixmap(scaled)
+            avail_w = max(40, self.img_label.width())
+            avail_h = max(40, self.img_label.height())
+            scaled = self._pixmap.scaled(avail_w, avail_h, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+            cx = max(0, (scaled.width() - avail_w) // 2)
+            cy = max(0, (scaled.height() - avail_h) // 2)
+            cropped = scaled.copy(cx, cy, avail_w, avail_h)
+            self.img_label.setPixmap(cropped)
         else:
             self.img_label.clear()
 
     def _on_clicked(self, event):
-        if self.image_path and os.path.exists(self.image_path):
-            # Show high resolution zoom popup
-            from app.ui.main_window import ImagePreviewModal
-            modal = ImagePreviewModal(self.image_path, self.title_input.text() or "Endoscopic Capture", self)
-            modal.exec()
+        # Find active patient auto_id from parent ProcedureReportWindow
+        parent_report = self.window()
+        patient_auto_id = ""
+        if hasattr(parent_report, "patient_record") and parent_report.patient_record:
+            patient_auto_id = str(parent_report.patient_record.get("auto_id", ""))
+        elif hasattr(parent_report, "input_id") and parent_report.input_id:
+            patient_auto_id = parent_report.input_id.text().strip().lstrip("0") or "0"
+
+        dlg = StudyImagePickerDialog(
+            patient_auto_id=patient_auto_id,
+            slot_index=self.index,
+            current_path=self.image_path,
+            parent=self
+        )
+        if dlg.exec() == QDialog.Accepted:
+            if dlg.action == "select" and dlg.selected_path:
+                self.set_image(dlg.selected_path, caption=self.title_input.text(), crop_cfg=self._crop_cfg)
+            elif dlg.action == "clear":
+                self.set_image(None, caption="(Image Title)", crop_cfg=self._crop_cfg)
+
         self.image_selected.emit(self)
 
 
@@ -294,7 +555,7 @@ class ProcedureReportWindow(QWidget):
         self._assets_dir = get_asset_path()
         self._captures_dir = get_captures_dir()
         
-        self.current_layout_preset = 5  # Default to 5-image Reverse 'L' layout (2 bottom of med + 3 vertical right)
+        self.current_layout_preset = 6  # Default to 6-image layout (3 Top Horizontal + 3 Right Vertical)
         self.image_slots: List[ImageSlotWidget] = []
 
         # Build full UI
@@ -774,12 +1035,32 @@ class ProcedureReportWindow(QWidget):
         i_l.addWidget(self.combo_instrument, 1)
         i_l.addWidget(btn_clear_inst)
 
+        # Row 2: History | [History Combo] | Instrument & Bed | [Instrument] [Bed: OPD]
+        inst_bed_box = QFrame()
+        inst_bed_box.setFixedHeight(22)
+        inst_bed_box.setStyleSheet("background-color: transparent; border: none;")
+        ib_lay = QHBoxLayout(inst_bed_box)
+        ib_lay.setContentsMargins(0, 0, 0, 0)
+        ib_lay.setSpacing(0)
+        ib_lay.addWidget(inst_box, 1)
+
+        # Bed label and field placed directly to the right of Instrument
+        cell_bed_hdr = make_hdr_cell("Bed")
+        cell_bed_hdr.setFixedWidth(36)
+        ib_lay.addWidget(cell_bed_hdr)
+
+        self.input_bed = QLineEdit("OPD")
+        self.input_bed.setFixedWidth(54)
+        cell_bed_val = make_val_cell(self.input_bed)
+        cell_bed_val.setFixedWidth(58)
+        ib_lay.addWidget(cell_bed_val)
+
         p_grid.addWidget(cell_hist_hdr, 2, 0)
         p_grid.addWidget(hist_box, 2, 1)
         p_grid.addWidget(cell_inst_hdr, 2, 2)
-        p_grid.addWidget(inst_box, 2, 3)
+        p_grid.addWidget(inst_bed_box, 2, 3)
 
-        # Row 3: Referrer | [ffff v] [X] | Bed | OPD
+        # Row 3: Referrer (Single Full-Wide Row spanning columns 1 to 3)
         cell_ref_hdr = make_hdr_cell("Referrer")
         ref_box = QFrame()
         ref_box.setFixedHeight(22)
@@ -797,14 +1078,8 @@ class ProcedureReportWindow(QWidget):
         r_l.addWidget(self.combo_referrer, 1)
         r_l.addWidget(btn_clear_ref)
 
-        cell_bed_hdr = make_hdr_cell("Bed")
-        self.input_bed = QLineEdit("OPD")
-        cell_bed_val = make_val_cell(self.input_bed)
-
         p_grid.addWidget(cell_ref_hdr, 3, 0)
-        p_grid.addWidget(ref_box, 3, 1)
-        p_grid.addWidget(cell_bed_hdr, 3, 2)
-        p_grid.addWidget(cell_bed_val, 3, 3)
+        p_grid.addWidget(ref_box, 3, 1, 1, 3)
 
         p_grid.setColumnStretch(0, 14)
         p_grid.setColumnStretch(1, 36)
@@ -1193,6 +1468,12 @@ class ProcedureReportWindow(QWidget):
         self.right_images_layout.setContentsMargins(0, 0, 0, 0)
         self.right_images_layout.setSpacing(3)
 
+        # Container to host top 3 horizontal images (Apollo Imperial 6-image layout)
+        self.top_three_images_container = QWidget()
+        self.top_three_images_layout = QHBoxLayout(self.top_three_images_container)
+        self.top_three_images_layout.setContentsMargins(0, 2, 0, 4)
+        self.top_three_images_layout.setSpacing(4)
+
         # Container to host dynamic image slots with minimal gap (6-image grid fallback)
         self.images_container = QWidget()
         self.images_grid_layout = QGridLayout(self.images_container)
@@ -1314,24 +1595,19 @@ class ProcedureReportWindow(QWidget):
 
         s_layout.addSpacing(4)
 
-        # --- Circular Layout Preset Buttons: [5] Reverse 'L' Cyan, [4] Green, [6] Red ---
+        # --- Circular Layout Preset Buttons: [4] Green, [6] Red ---
         preset_row = QHBoxLayout()
         preset_row.setAlignment(Qt.AlignCenter)
-        preset_row.setSpacing(6)
-
-        self.btn_preset_5 = CircularPresetButton(5, color_theme="cyan", parent=self)
-        self.btn_preset_5.setToolTip("Switch to Reverse 'L' Layout (2 Bottom of Medication + 3 Vertical Right)")
-        self.btn_preset_5.clicked.connect(lambda: self._on_preset_clicked(5))
+        preset_row.setSpacing(10)
 
         self.btn_preset_4 = CircularPresetButton(4, color_theme="green", parent=self)
         self.btn_preset_4.setToolTip("Switch to 4-Image Vertical Stack")
         self.btn_preset_4.clicked.connect(lambda: self._on_preset_clicked(4))
 
         self.btn_preset_6 = CircularPresetButton(6, color_theme="red", parent=self)
-        self.btn_preset_6.setToolTip("Switch to 6-Image Layout")
+        self.btn_preset_6.setToolTip("Switch to 6-Image Layout (3 Top Horizontal + 3 Right Vertical)")
         self.btn_preset_6.clicked.connect(lambda: self._on_preset_clicked(6))
 
-        preset_row.addWidget(self.btn_preset_5)
         preset_row.addWidget(self.btn_preset_4)
         preset_row.addWidget(self.btn_preset_6)
         s_layout.addLayout(preset_row)
@@ -1505,7 +1781,7 @@ class ProcedureReportWindow(QWidget):
         - Preset 6: 6 images (2 cols x 3 vertical rows) on right side.
         """
         # Detach primary widgets from current parent/layout
-        for w in (self.meta_widget, self.findings_widget, self.med_images_container, self.right_images_container, self.images_container):
+        for w in (self.meta_widget, self.findings_widget, self.top_three_images_container, self.med_images_container, self.right_images_container, self.images_container):
             w.setParent(None)
 
         # Clear body layout
@@ -1515,6 +1791,11 @@ class ProcedureReportWindow(QWidget):
                 item.widget().setParent(None)
 
         # Clear sub-layouts
+        while self.top_three_images_layout.count():
+            item = self.top_three_images_layout.takeAt(0)
+            if item.widget():
+                item.widget().setParent(None)
+
         while self.med_images_layout.count():
             item = self.med_images_layout.takeAt(0)
             if item.widget():
@@ -1534,6 +1815,7 @@ class ProcedureReportWindow(QWidget):
         existing_images = [(s.image_path, s.title_input.text()) for s in self.image_slots]
         auto_id = self.patient_record.get("auto_id", "")
         stored_images = self.db.get_study_images(auto_id) if auto_id else []
+        crop_cfg = self.db.get_crop_settings()
 
         self.image_slots.clear()
         for idx in range(slot_count):
@@ -1546,7 +1828,7 @@ class ProcedureReportWindow(QWidget):
             elif idx < len(stored_images):
                 img_file = stored_images[idx].get("file_path")
                 caption = stored_images[idx].get("caption") or "(Image Title)"
-            slot.set_image(img_file, caption=caption)
+            slot.set_image(img_file, caption=caption, crop_cfg=crop_cfg)
 
         two_col = QWidget()
         two_col_lay = QHBoxLayout(two_col)
@@ -1562,7 +1844,25 @@ class ProcedureReportWindow(QWidget):
         right_col.setContentsMargins(0, 0, 0, 0)
         right_col.setSpacing(0)
 
-        if slot_count == 5:
+        if slot_count == 6:
+            # Apollo Imperial Layout:
+            # 1. Top row of 3 images placed directly below ENDOSCOPIC PROCEDURE REPORT header
+            for idx in (0, 1, 2):
+                self.top_three_images_layout.addWidget(self.image_slots[idx], 1)
+            self.body_layout.addWidget(self.top_three_images_container)
+
+            # 2. Right vertical column of 3 images placed beside Procedure / Findings text
+            for idx in (3, 4, 5):
+                self.right_images_layout.addWidget(self.image_slots[idx])
+            right_col.addWidget(self.right_images_container)
+
+            two_col_lay.addLayout(left_col, 67)
+            two_col_lay.addLayout(right_col, 33)
+
+            self.findings_edit.setMinimumHeight(240)
+            self.findings_edit.setMaximumHeight(350)
+
+        elif slot_count == 5:
             # Reverse "L" layout:
             # 1. 2 images horizontally directly bottom of Medication
             self.med_images_layout.addWidget(self.image_slots[0], 1)
@@ -1580,21 +1880,6 @@ class ProcedureReportWindow(QWidget):
 
             self.findings_edit.setMinimumHeight(150)
             self.findings_edit.setMaximumHeight(230)
-
-        elif slot_count == 6:
-            # 2 columns x 3 vertical rows on the right side
-            for idx in range(6):
-                r = idx // 2
-                c = idx % 2
-                self.images_grid_layout.addWidget(self.image_slots[idx], r, c)
-            right_col.addWidget(self.images_container)
-            right_col.addStretch(1)
-
-            two_col_lay.addLayout(left_col, 53)
-            two_col_lay.addLayout(right_col, 47)
-
-            self.findings_edit.setMinimumHeight(280)
-            self.findings_edit.setMaximumHeight(16777215)
 
         else:
             # 4 (or 2) images vertically stacked in 1 column on right side
@@ -1644,6 +1929,10 @@ class ProcedureReportWindow(QWidget):
 
         hist = rec.get("history") or "N/A"
         self.combo_history.setCurrentText(hist)
+
+        bed = rec.get("bed") or "OPD"
+        if hasattr(self, "input_bed"):
+            self.input_bed.setText(str(bed))
 
         ref = rec.get("referrer_name") or rec.get("referrer") or "ffff"
         self.combo_referrer.setCurrentText(ref)
@@ -1839,7 +2128,8 @@ class ProcedureReportWindow(QWidget):
             "procedure_name": self.combo_procedure.currentText().strip(),
             "history": self.combo_history.currentText().strip(),
             "referrer_name": self.combo_referrer.currentText().strip(),
-            "visit_date": self.date_visit.text().strip()
+            "visit_date": self.date_visit.text().strip(),
+            "bed": self.input_bed.text().strip() if hasattr(self, "input_bed") else "OPD"
         }
         try:
             self.db.update_patient(aid, update_data)
@@ -1865,6 +2155,12 @@ class ProcedureReportWindow(QWidget):
             if w is not None
         ]
         prev_hidden = [(w, w.isHidden()) for w in ui_only_widgets]
+        empty_titles = []
+        for slot in getattr(self, "image_slots", []):
+            if hasattr(slot, "title_input") and not slot.title_input.text().strip():
+                empty_titles.append(slot.title_input)
+                slot.title_input.setVisible(False)
+
         effect = self.report_sheet.graphicsEffect()
         prev_effect_enabled = effect.isEnabled() if effect is not None else None
         try:
@@ -1898,6 +2194,8 @@ class ProcedureReportWindow(QWidget):
                 effect.setEnabled(prev_effect_enabled)
             for w, was_hidden in prev_hidden:
                 w.setVisible(not was_hidden)
+            for t in empty_titles:
+                t.setVisible(True)
 
     def _render_report_to_printer(self, printer: QPrinter, report_img: Optional[QImage] = None):
         """Renders the clean report image onto a QPrinter scaled to the A4 page rect."""

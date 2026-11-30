@@ -162,6 +162,12 @@ class DatabaseService:
             if "findings_html" not in exam_cols:
                 cur.execute("ALTER TABLE examinations ADD COLUMN findings_html TEXT;")
 
+            # Safe migration: ensure patients has bed column
+            cur.execute("PRAGMA table_info(patients);")
+            patient_cols = {row[1] for row in cur.fetchall()}
+            if "bed" not in patient_cols:
+                cur.execute("ALTER TABLE patients ADD COLUMN bed TEXT DEFAULT 'OPD';")
+
             # 7. Clinic / Hospital Header & Banner Settings (single-row config)
             cur.execute("""
                 CREATE TABLE IF NOT EXISTS clinic_settings (
@@ -294,8 +300,8 @@ class DatabaseService:
                 INSERT INTO patients (
                     auto_id, mrn, first_name, last_name, name, age, sex, visit_date,
                     phone, address, town, state, postcode, indication, history,
-                    procedure_name, doctor_name, referrer_name
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    procedure_name, doctor_name, referrer_name, bed
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
             """, (
                 auto_id,
                 mrn,
@@ -314,7 +320,8 @@ class DatabaseService:
                 data.get("history", ""),
                 data.get("procedure_name", "COLONOSCOPY"),
                 data.get("doctor_name", ""),
-                data.get("referrer_name", "")
+                data.get("referrer_name", ""),
+                data.get("bed", "OPD")
             ))
             conn.commit()
             return auto_id
@@ -337,7 +344,8 @@ class DatabaseService:
                     history = COALESCE(?, history),
                     procedure_name = COALESCE(?, procedure_name),
                     doctor_name = COALESCE(?, doctor_name),
-                    referrer_name = COALESCE(?, referrer_name)
+                    referrer_name = COALESCE(?, referrer_name),
+                    bed = COALESCE(?, bed)
                 WHERE auto_id = ?;
             """, (
                 data.get("name"),
@@ -353,6 +361,7 @@ class DatabaseService:
                 data.get("procedure_name"),
                 data.get("doctor_name"),
                 data.get("referrer_name"),
+                data.get("bed"),
                 auto_id
             ))
             conn.commit()

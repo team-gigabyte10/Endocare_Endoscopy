@@ -19,6 +19,7 @@ import subprocess
 import time
 import math
 import datetime
+import threading
 from typing import Optional, Dict, Any, List
 
 import cv2
@@ -546,10 +547,10 @@ class LiveVideoViewport(QLabel):
         self.update()
 
     def trigger_capture_flash(self):
-        self._flash_opacity = 0.90
-        if not self._flash_timer.isActive():
-            self._flash_timer.start(25)
-        self.update()
+        """Flash effect disabled per clinical workflow requirement."""
+        self._flash_opacity = 0.0
+        if hasattr(self, '_flash_timer') and self._flash_timer.isActive():
+            self._flash_timer.stop()
 
     def show_osd(self, text: str, duration_ms: int = 1500):
         """Displays temporary glowing HUD pill on the video screen."""
@@ -2812,21 +2813,22 @@ class CaptureWindow(QDialog):
         self._handle_capture_image(source=source)
 
     def _play_shutter_chime(self):
-        """Plays non-blocking auditory shutter feedback confirmation (Phase 2)."""
-        try:
-            winsound.PlaySound("SystemAsterisk", winsound.SND_ALIAS | winsound.SND_ASYNC)
-        except Exception:
+        """Plays non-blocking loud crisp medical beep confirmation (2000 Hz, 140 ms)."""
+        def _beep():
             try:
-                winsound.MessageBeep(winsound.MB_ICONASTERISK)
+                winsound.Beep(2000, 140)
             except Exception:
-                pass
+                try:
+                    winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
+                except Exception:
+                    pass
+        threading.Thread(target=_beep, daemon=True).start()
 
     def _handle_capture_image(self, source: Any = "manual"):
         """Captures frame from live viewport, saves to disk and database, and displays in tray."""
         frame_img = self.viewport.grab_current_frame()
-        self.viewport.trigger_capture_flash()
 
-        # Phase 2: Auditory shutter chime confirmation
+        # Play loud medical beep sound on capture (no visual white flash)
         self._play_shutter_chime()
 
         timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")

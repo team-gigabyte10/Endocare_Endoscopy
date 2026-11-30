@@ -531,7 +531,8 @@ class NewPatientDialog(QDialog):
             "town": self.input_town.text().strip(),
             "state": self.input_state.text().strip(),
             "postcode": self.input_postcode.text().strip(),
-            "phone": self.input_phone.text().strip()
+            "phone": self.input_phone.text().strip(),
+            "bed": self.input_bed.text().strip() or "OPD"
         }
         
         auto_id = db.add_patient(patient_data)
